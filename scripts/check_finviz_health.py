@@ -7,6 +7,9 @@ from src.phase2_finviz import _parse_finviz_tickers
 
 LOGGER = logging.getLogger(__name__)
 
+EXIT_FETCH_FAILED = 1
+EXIT_UI_CHANGED = 2
+
 
 def main() -> int:
     try:
@@ -22,14 +25,14 @@ def main() -> int:
             "Finviz health check could not fetch the screener (%s).",
             type(exc).__name__,
         )
-        return 1
+        return EXIT_FETCH_FAILED
 
     ticker_count = len(_parse_finviz_tickers(response.text or ""))
     if ticker_count == 0:
         LOGGER.error(
             "Finviz health check found no parseable tickers in the screener response."
         )
-        return 1
+        return EXIT_UI_CHANGED
 
     LOGGER.info("Finviz health check passed: extracted %d ticker links.", ticker_count)
     return 0

@@ -45,7 +45,7 @@ def test_health_check_fails_when_no_ticker_links_are_parseable(monkeypatch, capl
         ),
     )
 
-    assert check_finviz_health.main() == 1
+    assert check_finviz_health.main() == check_finviz_health.EXIT_UI_CHANGED
     assert "no parseable tickers" in caplog.text
 
 
