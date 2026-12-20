@@ -39,11 +39,35 @@ jobs:
 
       - name: Check live Finviz response
         id: health
-        run: python -m scripts.check_finviz_health
+        run: |
+          set +e
+          python -m scripts.check_finviz_health
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          exit $code
         continue-on-error: true
 
+      - name: Open Copilot issue when Finviz UI changed
+        if: steps.health.outputs.exit_code == '2'
+        env:
+          # Needs a PAT (issues + pull requests write) from a Copilot-licensed user; GITHUB_TOKEN cannot assign Copilot.
+          GH_TOKEN: ${{ secrets.COPILOT_ASSIGN_TOKEN || github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Finviz UI changed: update screener parser"
+          existing=$(gh issue list --state open --limit 100 --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "Still failing. See [workflow run]($RUN_URL)."
+            exit 0
+          fi
+          body="The Finviz health check received a successful HTTP response but could not parse any tickers, so Finviz's markup has likely changed. See the [workflow run]($RUN_URL).
+
+          Task: inspect the current Finviz screener HTML (https://finviz.com/screener.ashx?v=111&f=cap_largeover), update \`_parse_finviz_tickers\` in \`src/phase2_finviz.py\` and the fixtures in \`tests/test_phase2.py\` / \`tests/test_finviz_health.py\`, run \`python -m pytest -q tests/test_finviz_health.py tests/test_phase2.py\` and open a pull request for review. Do not change alerting behaviour."
+          gh issue create --title "$title" --body "$body" --assignee "copilot-swe-agent[bot]" \
+            || gh issue create --title "$title" --body "$body"
+
       - name: Create or update diagnostic issue
-        if: steps.health.outcome == 'failure'
+        if: steps.health.outcome == 'failure' && steps.health.outputs.exit_code != '2'
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
