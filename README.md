@@ -86,6 +86,13 @@ phase. Check the workflow or terminal logs for diagnostic details. If the
 notification provider itself is unavailable, delivery cannot be reported in
 the notification; the run logs the delivery failure instead.
 
+Finviz requests are spaced two seconds apart and temporary network errors,
+rate limits, and selected server errors are retried up to twice with backoff.
+An HTTP 403 stops Finviz requests rather than retrying forbidden access. If all
+sector requests fail, or Finviz denies access, the alert reports the Phase 2
+failure and the command exits nonzero; successful sectors can still be used
+after other request failures.
+
 ## GitHub Actions setup
 
 The stock screener workflow uses the schedule configured in

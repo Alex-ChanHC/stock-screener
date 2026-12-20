@@ -1,6 +1,7 @@
 import argparse
 import logging
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -88,7 +89,7 @@ def main(test_notification: bool = False, notifier: str = None) -> dict:
     }
 
 
-if __name__ == "__main__":
+def _cli() -> int:
     parser = argparse.ArgumentParser(description="Run the stock screener.")
     parser.add_argument(
         "--notifier",
@@ -103,4 +104,9 @@ if __name__ == "__main__":
         help="send a sample message to verify the selected notification provider",
     )
     args = parser.parse_args()
-    main(test_notification=args.test_notification, notifier=args.notifier)
+    outcome = main(test_notification=args.test_notification, notifier=args.notifier)
+    return 1 if outcome.get("flow_errors") else 0
+
+
+if __name__ == "__main__":
+    sys.exit(_cli())
