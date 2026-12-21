@@ -25,7 +25,7 @@ class FinvizRequestError(RuntimeError):
 
 
 class FinvizAccessError(FinvizRequestError):
-    """Raised when Finviz refuses access or its rate limit remains active."""
+    """Raised when Finviz refuses access or requires an excessive cooldown."""
 
 
 def _retry_delay(response, attempt: int) -> float | None:
@@ -71,7 +71,11 @@ def _get_finviz_page(url: str, **kwargs):
                 )
                 time.sleep(delay)
                 continue
-            error_type = FinvizAccessError if status in (403, 429) else FinvizRequestError
+            error_type = (
+                FinvizAccessError
+                if status in (403, 429) or (retryable and delay is None)
+                else FinvizRequestError
+            )
             raise error_type(f"Finviz request failed ({type(exc).__name__}, HTTP {status}).") from exc
 
 

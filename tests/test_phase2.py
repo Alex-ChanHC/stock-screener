@@ -161,6 +161,38 @@ def test_finviz_does_not_retry_before_long_retry_after(monkeypatch):
         phase2_finviz.screen_stocks(["Technology"])
 
 
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+@pytest.mark.parametrize("failure_attempt", [1, 3])
+def test_finviz_long_retry_after_stops_remaining_sectors(monkeypatch, status, failure_attempt):
+    success = requests.Response()
+    success.status_code = 200
+    success._content = b'<a href="stock?t=AAA">AAA</a>'
+    temporary = requests.Response()
+    temporary.status_code = status
+    cooldown = requests.Response()
+    cooldown.status_code = status
+    cooldown.headers["Retry-After"] = "120"
+    responses = iter([success] + [temporary] * (failure_attempt - 1) + [cooldown])
+    attempts = []
+    sleeps = []
+
+    def fake_get(*_args, **_kwargs):
+        attempts.append(1)
+        return next(responses)
+
+    monkeypatch.setattr(phase2_finviz.requests, "get", fake_get)
+    monkeypatch.setattr(phase2_finviz.time, "sleep", sleeps.append)
+    monkeypatch.setattr(
+        phase2_finviz, "_passes_price_and_moving_average_filters",
+        lambda _ticker: pytest.fail("partial results must not be used"),
+    )
+
+    with pytest.raises(phase2_finviz.FinvizAccessError):
+        phase2_finviz.screen_stocks(["Technology", "Healthcare", "Energy"])
+    assert len(attempts) == 1 + failure_attempt
+    assert sleeps == [2] + [2, 4][:failure_attempt - 1]
+
+
 def test_technical_filters_use_exact_price_and_moving_average_conditions(monkeypatch):
     index = pd.date_range("2024-01-01", periods=520, freq="D")
     closes = pd.Series([100.0 + value * 0.2 for value in range(520)], index=index)
