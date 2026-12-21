@@ -1,5 +1,8 @@
 import logging
 import re
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import List
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -11,6 +14,70 @@ from bs4 import BeautifulSoup
 from src.screening_config import get_screening_config
 
 LOGGER = logging.getLogger(__name__)
+
+REQUEST_DELAY_SECONDS = 2
+MAX_REQUEST_ATTEMPTS = 3
+MAX_RETRY_DELAY_SECONDS = 60
+
+
+class FinvizRequestError(RuntimeError):
+    """Raised when Finviz could not be reached or refused the request."""
+
+
+class FinvizAccessError(FinvizRequestError):
+    """Raised when Finviz refuses access or requires an excessive cooldown."""
+
+
+def _retry_delay(response, attempt: int) -> float | None:
+    delay = REQUEST_DELAY_SECONDS * (2 ** (attempt - 1))
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    if retry_after:
+        if retry_after.isascii() and retry_after.isdigit():
+            if len(retry_after) > 5:
+                return None
+            delay = max(delay, int(retry_after))
+        else:
+            try:
+                date = parsedate_to_datetime(retry_after)
+                if date.tzinfo is None:
+                    date = date.replace(tzinfo=timezone.utc)
+                delay = max(delay, (date - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                LOGGER.warning("Ignoring invalid Finviz Retry-After header: %r", retry_after)
+    if delay > MAX_RETRY_DELAY_SECONDS:
+        return None
+    return delay
+
+
+def _get_finviz_page(url: str, **kwargs):
+    for attempt in range(1, MAX_REQUEST_ATTEMPTS + 1):
+        response = None
+        try:
+            response = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0"}, **kwargs)
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            response = exc.response if exc.response is not None else response
+            status = response.status_code if response is not None else None
+            retryable = (
+                status in (429, 500, 502, 503, 504)
+                or isinstance(exc, (requests.Timeout, requests.ConnectionError))
+            )
+            delay = _retry_delay(response, attempt) if retryable else None
+            if retryable and attempt < MAX_REQUEST_ATTEMPTS and delay is not None:
+                LOGGER.warning(
+                    "Finviz request failed (%s, HTTP %s); retrying in %.1f seconds (attempt %d/%d).",
+                    type(exc).__name__, status, delay, attempt + 1, MAX_REQUEST_ATTEMPTS,
+                )
+                time.sleep(delay)
+                continue
+            error_type = (
+                FinvizAccessError
+                if status in (403, 429) or (retryable and delay is None)
+                else FinvizRequestError
+            )
+            raise error_type(f"Finviz request failed ({type(exc).__name__}, HTTP {status}).") from exc
+
 
 def _sector_token(sector: str) -> str:
     configured_sector = next(
@@ -50,20 +117,14 @@ def _fetch_tickers_via_url(sector: str) -> List[str]:
                     )
                     return []
                 seen_page_urls.add(next_page_url)
-                response = requests.get(
-                    next_page_url,
-                    timeout=20,
-                    headers={"User-Agent": "Mozilla/5.0"},
-                )
+                time.sleep(REQUEST_DELAY_SECONDS)
+                response = _get_finviz_page(next_page_url)
             else:
-                response = requests.get(
+                response = _get_finviz_page(
                     "https://finviz.com/screener.ashx",
                     params={"v": "111", "f": filters, "o": "-marketcap"},
-                    timeout=20,
-                    headers={"User-Agent": "Mozilla/5.0"},
                 )
-            response.raise_for_status()
-        except requests.RequestException as exc:  # pragma: no cover - network failure path
+        except FinvizRequestError as exc:
             LOGGER.warning(
                 "Finviz request failed for sector %s on page %d with filters %s "
                 "(%s: %s); discarding partial results.",
@@ -73,7 +134,7 @@ def _fetch_tickers_via_url(sector: str) -> List[str]:
                 type(exc).__name__,
                 exc,
             )
-            return []
+            raise
 
         page_count += 1
         response_text = response.text or ""
@@ -220,12 +281,30 @@ def _passes_price_and_moving_average_filters(ticker: str) -> bool:
 def screen_stocks(sectors: List[str]) -> List[dict]:
     """Return unique passing ticker/sector pairs after local validations."""
     finviz_candidates: dict[str, str] = {}
+    requested_sectors = 0
+    failed_sectors = 0
     for sector in sectors or []:
         if not sector:
             continue
-        for ticker in _fetch_tickers_via_url(sector):
+        if requested_sectors:
+            time.sleep(REQUEST_DELAY_SECONDS)
+        requested_sectors += 1
+        try:
+            sector_tickers = _fetch_tickers_via_url(sector)
+        except FinvizAccessError:
+            raise
+        except FinvizRequestError:
+            failed_sectors += 1
+            continue
+        for ticker in sector_tickers:
             if ticker:
                 finviz_candidates.setdefault(ticker, sector)
+
+    if requested_sectors and failed_sectors == requested_sectors:
+        raise FinvizRequestError(
+            f"Finviz requests failed for all {requested_sectors} sectors "
+            "(blocked, rate limited, or unavailable)."
+        )
 
     LOGGER.info("Finviz returned %d unique fundamental candidates.", len(finviz_candidates))
     if not finviz_candidates:

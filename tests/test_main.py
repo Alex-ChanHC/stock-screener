@@ -1,4 +1,5 @@
 import main
+import requests
 
 
 def test_test_mode_sends_sample_alert_via_cli_provider(monkeypatch):
@@ -71,3 +72,40 @@ def test_pipeline_error_is_reported_in_alert_and_stops_later_stages(monkeypatch)
     assert alerts[0][0] == "ntfy"
     assert alerts[0][4] == result["flow_errors"]
     assert result["alert_sent"] is True
+
+
+def test_cli_exits_nonzero_for_pipeline_errors(monkeypatch):
+    monkeypatch.setattr(main.sys, "argv", ["main.py"])
+    monkeypatch.setattr(main, "main", lambda **_kwargs: {"flow_errors": ["failed"]})
+
+    assert main._cli() == 1
+
+
+def test_cli_succeeds_after_successful_test_notification(monkeypatch):
+    monkeypatch.setattr(main.sys, "argv", ["main.py", "--test-notification"])
+    monkeypatch.setattr(main, "main", lambda **_kwargs: {"alert_sent": True})
+
+    assert main._cli() == 0
+
+
+def test_finviz_forbidden_is_reported_as_phase_two_error(monkeypatch):
+    response = requests.Response()
+    response.status_code = 403
+    alerts = []
+    monkeypatch.setattr(main, "get_outperforming_sectors", lambda: ["Technology"])
+    monkeypatch.setattr("src.phase2_finviz.requests.get", lambda *_a, **_kw: response)
+    monkeypatch.setattr(
+        main,
+        "send_alert",
+        lambda *args, **kwargs: alerts.append(kwargs["flow_errors"]) or True,
+    )
+    monkeypatch.setattr(
+        main,
+        "filter_by_sctr",
+        lambda _candidates: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+
+    outcome = main.main(notifier="ntfy")
+
+    assert outcome["flow_errors"] == ["Phase 2 failed (FinvizAccessError); check run logs."]
+    assert alerts == [outcome["flow_errors"]]
