@@ -94,7 +94,7 @@ def test_finviz_ticker_fetcher_collects_all_pages_and_deduplicates(monkeypatch, 
 
     assert phase2_finviz._fetch_tickers_via_url("Technology") == ["AAA", "BBB"]
     assert len(requested_urls) == 2
-    assert sleeps == [2]
+    assert sleeps == [5]
     assert "across 2 page(s)" in caplog.text
 
 
@@ -128,7 +128,7 @@ def test_finviz_retries_temporary_network_errors_with_bounded_backoff(monkeypatc
     with pytest.raises(phase2_finviz.FinvizRequestError):
         phase2_finviz._fetch_tickers_via_url("Technology")
     assert len(attempts) == 3
-    assert sleeps == [2, 4]
+    assert sleeps == [5, 10]
 
 
 def test_finviz_stops_after_forbidden_without_requesting_other_sectors(monkeypatch):
@@ -148,10 +148,26 @@ def test_finviz_stops_after_forbidden_without_requesting_other_sectors(monkeypat
     assert len(attempts) == 1
 
 
-def test_finviz_does_not_retry_before_long_retry_after(monkeypatch):
+def test_finviz_retries_rate_limit_before_cooldown_limit(monkeypatch):
     limited = requests.Response()
     limited.status_code = 429
     limited.headers["Retry-After"] = "120"
+    success = requests.Response()
+    success.status_code = 200
+    success._content = b'<a href="stock?t=AAA">AAA</a>'
+    responses = iter([limited, success])
+    monkeypatch.setattr(phase2_finviz.requests, "get", lambda *_a, **_kw: next(responses))
+    sleeps = []
+    monkeypatch.setattr(phase2_finviz.time, "sleep", sleeps.append)
+
+    assert phase2_finviz._fetch_tickers_via_url("Technology") == ["AAA"]
+    assert sleeps == [120]
+
+
+def test_finviz_does_not_retry_before_excessive_retry_after(monkeypatch):
+    limited = requests.Response()
+    limited.status_code = 429
+    limited.headers["Retry-After"] = "301"
     monkeypatch.setattr(phase2_finviz.requests, "get", lambda *_a, **_kw: limited)
     monkeypatch.setattr(
         phase2_finviz.time, "sleep", lambda _seconds: pytest.fail("unexpected retry")
@@ -161,9 +177,11 @@ def test_finviz_does_not_retry_before_long_retry_after(monkeypatch):
         phase2_finviz.screen_stocks(["Technology"])
 
 
-@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
 @pytest.mark.parametrize("failure_attempt", [1, 3])
-def test_finviz_long_retry_after_stops_remaining_sectors(monkeypatch, status, failure_attempt):
+def test_finviz_excessive_server_cooldown_stops_remaining_sectors(
+    monkeypatch, status, failure_attempt
+):
     success = requests.Response()
     success.status_code = 200
     success._content = b'<a href="stock?t=AAA">AAA</a>'
@@ -171,7 +189,7 @@ def test_finviz_long_retry_after_stops_remaining_sectors(monkeypatch, status, fa
     temporary.status_code = status
     cooldown = requests.Response()
     cooldown.status_code = status
-    cooldown.headers["Retry-After"] = "120"
+    cooldown.headers["Retry-After"] = "301"
     responses = iter([success] + [temporary] * (failure_attempt - 1) + [cooldown])
     attempts = []
     sleeps = []
@@ -190,7 +208,63 @@ def test_finviz_long_retry_after_stops_remaining_sectors(monkeypatch, status, fa
     with pytest.raises(phase2_finviz.FinvizAccessError):
         phase2_finviz.screen_stocks(["Technology", "Healthcare", "Energy"])
     assert len(attempts) == 1 + failure_attempt
-    assert sleeps == [2] + [2, 4][:failure_attempt - 1]
+    assert sleeps == [5] + [5, 10][:failure_attempt - 1]
+
+
+def test_finviz_rate_limit_keeps_successful_candidates_without_hammering(
+    monkeypatch, caplog
+):
+    success = requests.Response()
+    success.status_code = 200
+    success._content = b'<a href="stock?t=AAA">AAA</a>'
+    limited = requests.Response()
+    limited.status_code = 429
+    limited.headers["Retry-After"] = "301"
+    responses = iter([success, limited])
+    attempts = []
+
+    def fake_get(*_args, **_kwargs):
+        attempts.append(1)
+        return next(responses)
+
+    sleeps = []
+    monkeypatch.setattr(phase2_finviz.requests, "get", fake_get)
+    monkeypatch.setattr(phase2_finviz.time, "sleep", sleeps.append)
+    monkeypatch.setattr(
+        phase2_finviz, "_passes_price_and_moving_average_filters", lambda _ticker: True
+    )
+
+    assert phase2_finviz.screen_stocks(
+        ["Technology", "Healthcare", "Energy"]
+    ) == [{"ticker": "AAA", "sector": "Technology"}]
+    assert len(attempts) == 2
+    assert sleeps == [5]
+    assert "using partial results" in caplog.text
+    assert "Healthcare, Energy" in caplog.text
+
+
+def test_finviz_rate_limit_keeps_candidates_from_completed_pages(monkeypatch):
+    first_page = requests.Response()
+    first_page.status_code = 200
+    first_page._content = (
+        b'<a href="stock?t=AAA">AAA</a>'
+        b'<a class="screener-pages is-next" href="screener?r=21">next</a>'
+    )
+    limited = requests.Response()
+    limited.status_code = 429
+    limited.headers["Retry-After"] = "301"
+    responses = iter([first_page, limited])
+    monkeypatch.setattr(
+        phase2_finviz.requests, "get", lambda *_args, **_kwargs: next(responses)
+    )
+    monkeypatch.setattr(phase2_finviz.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        phase2_finviz, "_passes_price_and_moving_average_filters", lambda _ticker: True
+    )
+
+    assert phase2_finviz.screen_stocks(["Technology", "Healthcare"]) == [
+        {"ticker": "AAA", "sector": "Technology"}
+    ]
 
 
 def test_technical_filters_use_exact_price_and_moving_average_conditions(monkeypatch):
@@ -250,7 +324,7 @@ def test_screen_stocks_deduplicates_sectors_and_applies_technical_checks(monkeyp
         {"ticker": "AAA", "sector": "Technology"}
     ]
     assert validated == ["AAA", "BBB"]
-    assert sleeps == [2]
+    assert sleeps == [5]
 
 
 def test_screen_stocks_raises_when_finviz_fails_for_every_sector(monkeypatch):
