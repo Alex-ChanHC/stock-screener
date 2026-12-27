@@ -58,6 +58,11 @@ jobs:
           existing=$(gh issue list --state open --limit 100 --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Still failing. See [workflow run]($RUN_URL)."
+            assignee_count=$(gh issue view "$existing" --json assignees --jq '.assignees | length')
+            if [ "$assignee_count" = "0" ]; then
+              gh issue edit "$existing" --add-assignee "copilot-swe-agent[bot]" \
+                || echo "Could not assign Copilot to issue #$existing."
+            fi
             exit 0
           fi
           body="The Finviz health check received a successful HTTP response but could not parse any tickers, so Finviz's markup has likely changed. See the [workflow run]($RUN_URL).

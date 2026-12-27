@@ -2,8 +2,9 @@ import logging
 import sys
 
 import requests
+from bs4 import BeautifulSoup
 
-from src.phase2_finviz import _parse_finviz_tickers
+from src.phase2_finviz import _is_finviz_access_denied, _parse_finviz_tickers
 
 LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +30,10 @@ def main() -> int:
 
     ticker_count = len(_parse_finviz_tickers(response.text or ""))
     if ticker_count == 0:
+        page_text = BeautifulSoup(response.text or "", "html.parser").get_text(" ", strip=True)
+        if _is_finviz_access_denied(page_text):
+            LOGGER.error("Finviz health check encountered a bot challenge or access denial.")
+            return EXIT_FETCH_FAILED
         LOGGER.error(
             "Finviz health check found no parseable tickers in the screener response."
         )

@@ -12,6 +12,15 @@ from src.screening_config import get_screening_config
 
 LOGGER = logging.getLogger(__name__)
 
+
+def _is_finviz_access_denied(page_text: str) -> bool:
+    page_text = page_text.casefold()
+    return any(
+        marker in page_text
+        for marker in ("captcha", "verify you are human", "access denied", "unusual traffic")
+    )
+
+
 def _sector_token(sector: str) -> str:
     configured_sector = next(
         (
@@ -99,10 +108,7 @@ def _fetch_tickers_via_url(sector: str) -> List[str]:
         title = page_title[:160]
         visible_text = soup.get_text(" ", strip=True).casefold()
         page_text = f"{title.casefold()} {visible_text}"
-        if any(
-            marker in page_text
-            for marker in ("captcha", "verify you are human", "access denied", "unusual traffic")
-        ):
+        if _is_finviz_access_denied(page_text):
             page_type = "possible bot challenge or access denial"
         elif "no stocks match" in page_text or "no results" in page_text:
             page_type = "screener reports no matches"
