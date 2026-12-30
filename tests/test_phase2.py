@@ -267,6 +267,26 @@ def test_finviz_rate_limit_keeps_candidates_from_completed_pages(monkeypatch):
     ]
 
 
+def test_finviz_rate_limit_raises_when_no_partial_candidate_passes(monkeypatch):
+    success = requests.Response()
+    success.status_code = 200
+    success._content = b'<a href="stock?t=AAA">AAA</a>'
+    limited = requests.Response()
+    limited.status_code = 429
+    limited.headers["Retry-After"] = "301"
+    responses = iter([success, limited])
+    monkeypatch.setattr(
+        phase2_finviz.requests, "get", lambda *_args, **_kwargs: next(responses)
+    )
+    monkeypatch.setattr(phase2_finviz.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        phase2_finviz, "_passes_price_and_moving_average_filters", lambda _ticker: False
+    )
+
+    with pytest.raises(phase2_finviz.FinvizRateLimitError):
+        phase2_finviz.screen_stocks(["Technology", "Healthcare"])
+
+
 def test_technical_filters_use_exact_price_and_moving_average_conditions(monkeypatch):
     index = pd.date_range("2024-01-01", periods=520, freq="D")
     closes = pd.Series([100.0 + value * 0.2 for value in range(520)], index=index)

@@ -305,6 +305,7 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
     finviz_candidates: dict[str, str] = {}
     requested_sectors = 0
     failed_sectors = 0
+    rate_limit_error = None
     for sector in sectors or []:
         if not sector:
             continue
@@ -327,6 +328,7 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
                     ", ".join(sectors[requested_sectors - 1 :]) or "(none)",
                     exc,
                 )
+                rate_limit_error = exc
                 break
             raise
         except FinvizAccessError:
@@ -356,6 +358,9 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
             LOGGER.info("%s rejected by technical price/moving-average checks.", ticker)
             continue
         passing_tickers.append({"ticker": ticker, "sector": sector})
+
+    if rate_limit_error and not passing_tickers:
+        raise rate_limit_error
 
     LOGGER.info(
         "%d/%d Finviz candidates passed the additional technical checks: %s",
