@@ -86,13 +86,15 @@ phase. Check the workflow or terminal logs for diagnostic details. If the
 notification provider itself is unavailable, delivery cannot be reported in
 the notification; the run logs the delivery failure instead.
 
-Finviz requests are spaced two seconds apart and temporary network errors,
+Finviz requests are spaced five seconds apart and temporary network errors,
 rate limits, and selected server errors are retried up to twice with backoff.
-An HTTP 403 stops Finviz requests rather than retrying forbidden access. A
-retryable response requiring a cooldown longer than 60 seconds also stops the
-Finviz pass. If all sector requests fail, or Finviz denies access, the alert
-reports the Phase 2 failure and the command exits nonzero; successful sectors
-can still be used after other request failures.
+`Retry-After` cooldowns are honored when they are five minutes or less. An HTTP
+403 stops Finviz requests rather than retrying forbidden access. A 429
+requiring a longer cooldown or exhausting its retries stops further sector
+requests. If usable candidates were already collected, screening continues
+with those partial results; otherwise, the alert reports the Phase 2 failure
+and the command exits nonzero. Other retryable responses that require an
+excessive cooldown remain hard failures.
 
 ## GitHub Actions setup
 

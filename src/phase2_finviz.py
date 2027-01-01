@@ -15,9 +15,9 @@ from src.screening_config import get_screening_config
 
 LOGGER = logging.getLogger(__name__)
 
-REQUEST_DELAY_SECONDS = 2
+REQUEST_DELAY_SECONDS = 5
 MAX_REQUEST_ATTEMPTS = 3
-MAX_RETRY_DELAY_SECONDS = 60
+MAX_RETRY_DELAY_SECONDS = 300
 
 
 class FinvizRequestError(RuntimeError):
@@ -26,6 +26,14 @@ class FinvizRequestError(RuntimeError):
 
 class FinvizAccessError(FinvizRequestError):
     """Raised when Finviz refuses access or requires an excessive cooldown."""
+
+
+class FinvizRateLimitError(FinvizAccessError):
+    """Raised when Finviz rate limits a request or requires an excessive cooldown."""
+
+    def __init__(self, message: str, partial_tickers=None):
+        super().__init__(message)
+        self.partial_tickers = list(partial_tickers or [])
 
 
 def _retry_delay(response, attempt: int) -> float | None:
@@ -71,11 +79,12 @@ def _get_finviz_page(url: str, **kwargs):
                 )
                 time.sleep(delay)
                 continue
-            error_type = (
-                FinvizAccessError
-                if status in (403, 429) or (retryable and delay is None)
-                else FinvizRequestError
-            )
+            if status == 429:
+                error_type = FinvizRateLimitError
+            elif status == 403 or (retryable and delay is None):
+                error_type = FinvizAccessError
+            else:
+                error_type = FinvizRequestError
             raise error_type(f"Finviz request failed ({type(exc).__name__}, HTTP {status}).") from exc
 
 
@@ -124,6 +133,19 @@ def _fetch_tickers_via_url(sector: str) -> List[str]:
                     "https://finviz.com/screener.ashx",
                     params={"v": "111", "f": filters, "o": "-marketcap"},
                 )
+        except FinvizRateLimitError as exc:
+            if tickers:
+                exc.partial_tickers = list(tickers)
+            LOGGER.warning(
+                "Finviz request failed for sector %s on page %d with filters %s "
+                "(%s: %s); preserving partial results from this sector.",
+                sector,
+                page_count + 1,
+                filters,
+                type(exc).__name__,
+                exc,
+            )
+            raise
         except FinvizRequestError as exc:
             LOGGER.warning(
                 "Finviz request failed for sector %s on page %d with filters %s "
@@ -283,6 +305,7 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
     finviz_candidates: dict[str, str] = {}
     requested_sectors = 0
     failed_sectors = 0
+    rate_limit_error = None
     for sector in sectors or []:
         if not sector:
             continue
@@ -291,6 +314,23 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
         requested_sectors += 1
         try:
             sector_tickers = _fetch_tickers_via_url(sector)
+        except FinvizRateLimitError as exc:
+            for ticker in exc.partial_tickers:
+                if ticker:
+                    finviz_candidates.setdefault(ticker, sector)
+            if finviz_candidates:
+                LOGGER.warning(
+                    "Finviz rate limited the request for sector %s after %d successful "
+                    "ticker(s); stopping remaining sector requests and using partial results. "
+                    "Skipped sectors: %s. (%s)",
+                    sector,
+                    len(finviz_candidates),
+                    ", ".join(sectors[requested_sectors - 1 :]) or "(none)",
+                    exc,
+                )
+                rate_limit_error = exc
+                break
+            raise
         except FinvizAccessError:
             raise
         except FinvizRequestError:
@@ -318,6 +358,9 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
             LOGGER.info("%s rejected by technical price/moving-average checks.", ticker)
             continue
         passing_tickers.append({"ticker": ticker, "sector": sector})
+
+    if rate_limit_error and not passing_tickers:
+        raise rate_limit_error
 
     LOGGER.info(
         "%d/%d Finviz candidates passed the additional technical checks: %s",
