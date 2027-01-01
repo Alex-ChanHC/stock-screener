@@ -320,6 +320,59 @@ def test_technical_filters_reject_price_more_than_25_percent_below_high(monkeypa
     assert phase2_finviz._passes_price_and_moving_average_filters("TEST") is False
 
 
+def test_all_candidates_with_incomplete_history_fail_screening(monkeypatch, caplog):
+    history = pd.DataFrame({"Close": [10.0] * 10, "High": [11.0] * 10, "Low": [9.0] * 10})
+    history.loc[0, "High"] = float("nan")
+    monkeypatch.setattr(phase2_finviz, "_fetch_tickers_via_url", lambda _sector: ["AAA", "BBB"])
+    monkeypatch.setattr(
+        phase2_finviz.yf, "Ticker",
+        lambda _ticker: type("FakeTicker", (), {"history": lambda *_args, **_kwargs: history})(),
+    )
+
+    with pytest.raises(phase2_finviz.PriceHistoryError, match="2 of 2 Finviz candidates"):
+        phase2_finviz.screen_stocks(["Technology"])
+    assert "close/high/low rows 10/9/10 (required 10)" in caplog.text
+
+
+def test_some_unavailable_history_and_no_passing_candidates_fails(monkeypatch):
+    monkeypatch.setattr(phase2_finviz, "_fetch_tickers_via_url", lambda _sector: ["AAA", "BBB"])
+
+    def validate(ticker):
+        if ticker == "AAA":
+            raise phase2_finviz.PriceHistoryError("missing data")
+        return False
+
+    monkeypatch.setattr(phase2_finviz, "_passes_price_and_moving_average_filters", validate)
+    with pytest.raises(phase2_finviz.PriceHistoryError, match="1 of 2 Finviz candidates"):
+        phase2_finviz.screen_stocks(["Technology"])
+
+
+def test_some_unavailable_history_preserves_passing_candidates(monkeypatch):
+    monkeypatch.setattr(phase2_finviz, "_fetch_tickers_via_url", lambda _sector: ["AAA", "BBB"])
+
+    def validate(ticker):
+        if ticker == "AAA":
+            raise phase2_finviz.PriceHistoryError("missing data")
+        return True
+
+    monkeypatch.setattr(phase2_finviz, "_passes_price_and_moving_average_filters", validate)
+    assert phase2_finviz.screen_stocks(["Technology"]) == [
+        {"ticker": "BBB", "sector": "Technology"}
+    ]
+
+
+def test_short_average_requires_enough_numeric_close_history(monkeypatch):
+    monkeypatch.setenv("SCREENING_SMA_SHORT_DAYS", "12")
+    history = pd.DataFrame({"Close": [10.0] * 10, "High": [11.0] * 10, "Low": [9.0] * 10})
+    monkeypatch.setattr(
+        phase2_finviz.yf, "Ticker",
+        lambda _ticker: type("FakeTicker", (), {"history": lambda *_args, **_kwargs: history})(),
+    )
+
+    with pytest.raises(phase2_finviz.PriceHistoryError, match="total close rows 10 \\(required 12\\)"):
+        phase2_finviz._passes_price_and_moving_average_filters("AAA")
+
+
 def test_screen_stocks_deduplicates_sectors_and_applies_technical_checks(monkeypatch):
     sleeps = []
     monkeypatch.setattr(phase2_finviz.time, "sleep", sleeps.append)

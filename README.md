@@ -95,6 +95,9 @@ requests. If usable candidates were already collected, screening continues
 with those partial results; otherwise, the alert reports the Phase 2 failure
 and the command exits nonzero. Other retryable responses that require an
 excessive cooldown remain hard failures.
+If no candidates pass and price history is unavailable or incomplete for any
+of them, the run reports a Phase 2 failure instead of claiming no stocks
+qualified. The logs include row counts and requirements for incomplete histories.
 
 ## GitHub Actions setup
 
@@ -117,7 +120,8 @@ Kong time, about 24 hours before the scheduled Sunday screener, and can also be
 started manually from the Actions tab. It runs its offline parser tests and
 checks a broad, public Finviz screener response. It does not
 read the private screening configuration, send notifications, or change
-screening results. If it cannot parse ticker links, it creates or updates one
+screening results. It uses the same bounded request retries as the screener.
+If it cannot fetch or parse ticker links, it creates or updates one
 diagnostic issue with a link to the workflow logs; after a later successful
 check, it closes that issue.
 

@@ -1,27 +1,23 @@
 import logging
 import sys
 
-import requests
-
-from src.phase2_finviz import _parse_finviz_tickers
+from src.phase2_finviz import (
+    FinvizRequestError,
+    _get_finviz_page,
+    _parse_finviz_tickers,
+)
 
 LOGGER = logging.getLogger(__name__)
 
 
 def main() -> int:
     try:
-        response = requests.get(
+        response = _get_finviz_page(
             "https://finviz.com/screener.ashx",
             params={"v": "111", "f": "cap_largeover", "o": "-marketcap"},
-            timeout=30,
-            headers={"User-Agent": "Mozilla/5.0"},
         )
-        response.raise_for_status()
-    except requests.RequestException as exc:
-        LOGGER.error(
-            "Finviz health check could not fetch the screener (%s).",
-            type(exc).__name__,
-        )
+    except FinvizRequestError as exc:
+        LOGGER.error("Finviz health check could not fetch the screener: %s", exc)
         return 1
 
     ticker_count = len(_parse_finviz_tickers(response.text or ""))

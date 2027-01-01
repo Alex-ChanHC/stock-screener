@@ -1,5 +1,8 @@
 import main
+import pandas as pd
 import requests
+
+from src import notifier, phase2_finviz
 
 
 def test_test_mode_sends_sample_alert_via_cli_provider(monkeypatch):
@@ -109,3 +112,30 @@ def test_finviz_forbidden_is_reported_as_phase_two_error(monkeypatch):
 
     assert outcome["flow_errors"] == ["Phase 2 failed (FinvizAccessError); check run logs."]
     assert alerts == [outcome["flow_errors"]]
+
+
+def test_missing_price_history_is_reported_in_notification(monkeypatch):
+    history = pd.DataFrame({"Close": [10.0] * 10, "High": [11.0] * 10, "Low": [9.0] * 10})
+    history.loc[0, "High"] = float("nan")
+    messages = []
+    monkeypatch.setattr(main, "get_outperforming_sectors", lambda: ["Technology"])
+    monkeypatch.setattr(phase2_finviz, "_fetch_tickers_via_url", lambda _sector: ["AAA"])
+    monkeypatch.setattr(
+        phase2_finviz.yf, "Ticker",
+        lambda _ticker: type("FakeTicker", (), {"history": lambda *_args, **_kwargs: history})(),
+    )
+    monkeypatch.setattr(
+        main, "filter_by_sctr",
+        lambda _candidates: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+    monkeypatch.setattr(
+        main, "send_alert",
+        lambda _provider, *args, **kwargs: messages.append(notifier._format_message(*args, **kwargs)) or True,
+    )
+
+    outcome = main.main(notifier="ntfy")
+
+    assert outcome["flow_errors"] == ["Phase 2 failed (PriceHistoryError); check run logs."]
+    assert "VOO SCTR: not checked (screening incomplete)" in messages[0]
+    assert "Screening incomplete." in messages[0]
+    assert "No qualifying stocks found." not in messages[0]

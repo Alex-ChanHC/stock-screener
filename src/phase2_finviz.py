@@ -36,6 +36,10 @@ class FinvizRateLimitError(FinvizAccessError):
         self.partial_tickers = list(partial_tickers or [])
 
 
+class PriceHistoryError(RuntimeError):
+    """Raised when a candidate cannot be evaluated due to unavailable price history."""
+
+
 def _retry_delay(response, attempt: int) -> float | None:
     delay = REQUEST_DELAY_SECONDS * (2 ** (attempt - 1))
     retry_after = response.headers.get("Retry-After") if response is not None else None
@@ -245,12 +249,9 @@ def _passes_price_and_moving_average_filters(ticker: str) -> bool:
             auto_adjust=True,
         )
     except Exception as exc:  # pragma: no cover - data provider failure path
-        LOGGER.warning(
-            "Could not retrieve price history for %s (%s); excluding ticker.",
-            ticker,
-            type(exc).__name__,
-        )
-        return False
+        raise PriceHistoryError(
+            f"Could not retrieve price history for {ticker} ({type(exc).__name__})."
+        ) from exc
 
     if (
         history is None
@@ -258,32 +259,36 @@ def _passes_price_and_moving_average_filters(ticker: str) -> bool:
         or len(history) < config.price_history_days
         or not {"Close", "High", "Low"}.issubset(history.columns)
     ):
-        LOGGER.warning("Insufficient OHLC history for %s; excluding ticker.", ticker)
-        return False
+        raise PriceHistoryError(f"Insufficient OHLC history for {ticker}.")
 
     year = history.tail(config.price_history_days)
     closes = pd.to_numeric(year["Close"], errors="coerce").dropna()
     highs = pd.to_numeric(year["High"], errors="coerce").dropna()
     lows = pd.to_numeric(year["Low"], errors="coerce").dropna()
+    close_history = pd.to_numeric(history["Close"], errors="coerce").dropna()
+    required_closes = max(config.sma_short_days, config.sma_long_days)
     if (
         len(closes) != config.price_history_days
         or len(highs) != config.price_history_days
         or len(lows) != config.price_history_days
-        or len(history["Close"].dropna()) < config.sma_long_days
+        or len(close_history) < required_closes
     ):
-        LOGGER.warning("Incomplete OHLC history for %s; excluding ticker.", ticker)
-        return False
+        raise PriceHistoryError(
+            f"Incomplete OHLC history for {ticker}: "
+            f"close/high/low rows {len(closes)}/{len(highs)}/{len(lows)} "
+            f"(required {config.price_history_days}); "
+            f"total close rows {len(close_history)} "
+            f"(required {required_closes})."
+        )
 
     current_price = float(closes.iloc[-1])
     high_52w = float(highs.max())
     low_52w = float(lows.min())
-    close_history = pd.to_numeric(history["Close"], errors="coerce").dropna()
     sma_short = float(close_history.tail(config.sma_short_days).mean())
     sma_long = float(close_history.tail(config.sma_long_days).mean())
 
     if low_52w <= 0 or high_52w <= 0:
-        LOGGER.warning("Invalid 52-week high/low data for %s; excluding ticker.", ticker)
-        return False
+        raise PriceHistoryError(f"Invalid 52-week high/low data for {ticker}.")
 
     checks = {
         "price above short moving average": current_price > sma_short,
@@ -353,14 +358,26 @@ def screen_stocks(sectors: List[str]) -> List[dict]:
             "to distinguish zero screener matches from blocked or changed responses."
         )
     passing_tickers = []
+    unavailable_history = 0
     for ticker, sector in finviz_candidates.items():
-        if not _passes_price_and_moving_average_filters(ticker):
+        try:
+            passes = _passes_price_and_moving_average_filters(ticker)
+        except PriceHistoryError as exc:
+            unavailable_history += 1
+            LOGGER.warning("%s Excluding ticker.", exc)
+            continue
+        if not passes:
             LOGGER.info("%s rejected by technical price/moving-average checks.", ticker)
             continue
         passing_tickers.append({"ticker": ticker, "sector": sector})
 
     if rate_limit_error and not passing_tickers:
         raise rate_limit_error
+    if unavailable_history and not passing_tickers:
+        raise PriceHistoryError(
+            f"Price history was unavailable or incomplete for {unavailable_history} "
+            f"of {len(finviz_candidates)} Finviz candidates; no candidates passed."
+        )
 
     LOGGER.info(
         "%d/%d Finviz candidates passed the additional technical checks: %s",

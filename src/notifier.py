@@ -42,7 +42,8 @@ def _format_message(
     if outperforming_sectors:
         lines.append("Sectors: " + ", ".join(outperforming_sectors))
     if benchmark_status == "not checked":
-        lines.append("VOO SCTR: not checked (no candidates)")
+        reason = "screening incomplete" if flow_errors else "no candidates"
+        lines.append(f"VOO SCTR: not checked ({reason})")
     elif benchmark_status == "momentum proxy":
         date_label = f"; ETF report {etf_report_time}" if etf_report_time else ""
         lines.append(
