@@ -200,5 +200,6 @@ def test_incomplete_run_without_results_is_not_reported_as_no_matches():
     )
 
     assert "Screening incomplete." in message
+    assert "VOO SCTR: not checked (screening incomplete)" in message
     assert "No qualifying stocks found." not in message
     assert message.endswith("⚠️ Phase 1 failed (RuntimeError); check run logs.")
